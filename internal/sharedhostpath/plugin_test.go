@@ -1,3 +1,4 @@
+//go:build linux
 // +build linux
 
 /*
@@ -44,6 +45,10 @@ var _ = BeforeSuite(func() {
 })
 
 var _ = AfterSuite(func() {
+	if shp == nil {
+		return
+	}
+
 	shp.Stop()
 })
 

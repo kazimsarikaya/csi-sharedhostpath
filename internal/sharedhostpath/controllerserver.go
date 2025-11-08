@@ -30,6 +30,7 @@ import (
 )
 
 type controllerServer struct {
+	csi.UnimplementedControllerServer
 	caps   []*csi.ControllerServiceCapability
 	nodeID string
 	vh     *VolumeHelper
@@ -100,7 +101,7 @@ func (cs *controllerServer) ValidateVolumeCapabilities(ctx context.Context, req 
 		return nil, status.Error(codes.InvalidArgument, req.VolumeId)
 	}
 
-	if vol, err = cs.vh.GetVolume(req.GetVolumeId()); err != nil {
+	if vol, err = cs.vh.GetVolume(req.GetVolumeId(), false); err != nil {
 		return nil, status.Error(codes.NotFound, req.GetVolumeId())
 	}
 
@@ -185,7 +186,7 @@ func (cs *controllerServer) CreateVolume(ctx context.Context, req *csi.CreateVol
 	}}
 
 	if volid, err := cs.vh.GetVolumeIdByName(volName); err == nil {
-		vol, err := cs.vh.GetVolume(volid)
+		vol, err := cs.vh.GetVolume(volid, false)
 		if err != nil {
 			return nil, status.Error(codes.Internal, fmt.Sprintf("cannot get volume status: %v", err.Error()))
 		}
@@ -260,7 +261,7 @@ func (cs *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVol
 
 	volId := req.GetVolumeId()
 
-	vol, err := cs.vh.GetVolume(volId)
+	vol, err := cs.vh.GetVolume(volId, true)
 	if err != nil {
 		status.Errorf(codes.Internal, "failed to get volume %v: %v", volId, err)
 	}
@@ -269,7 +270,7 @@ func (cs *controllerServer) DeleteVolume(ctx context.Context, req *csi.DeleteVol
 		return &csi.DeleteVolumeResponse{}, nil
 	}
 
-	if err := cs.vh.DeleteVolume(volId); err != nil {
+	if err := cs.vh.DeleteVolume(volId, true); err != nil {
 		return nil, status.Errorf(codes.Internal, "failed to delete volume %v: %v", volId, err)
 	}
 
@@ -296,7 +297,7 @@ func (cs *controllerServer) ControllerPublishVolume(ctx context.Context, req *cs
 
 	volumeID := req.GetVolumeId()
 
-	_, err := cs.vh.GetVolume(volumeID)
+	_, err := cs.vh.GetVolume(volumeID, false)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, fmt.Sprintf("volume %s not found: %v", volumeID, err))
 	}
@@ -348,7 +349,7 @@ func (cs *controllerServer) ControllerUnpublishVolume(ctx context.Context, req *
 
 	volumeID := req.GetVolumeId()
 
-	_, err := cs.vh.GetVolume(volumeID)
+	_, err := cs.vh.GetVolume(volumeID, true)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, fmt.Sprintf("volume %s not found: %v", volumeID, err))
 	}
@@ -391,7 +392,7 @@ func (cs *controllerServer) ControllerExpandVolume(ctx context.Context, req *csi
 		return nil, status.Errorf(codes.OutOfRange, "Requested capacity %d exceeds maximum allowed %d", newCapacity, maxStorageCapacity)
 	}
 
-	vol, err := cs.vh.GetVolume(volumeID)
+	vol, err := cs.vh.GetVolume(volumeID, false)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, fmt.Sprintf("volume %s not found: %v", volumeID, err))
 	}
@@ -487,7 +488,7 @@ func (cs *controllerServer) ControllerGetVolume(ctx context.Context, req *csi.Co
 
 	if err != nil {
 		errstr := fmt.Sprintf("ControllerGetVolume error while getting volume detail: %v", err.Error())
-		klog.Errorf(errstr)
+		klog.Error(errstr)
 		return nil, status.Error(codes.Internal, errstr)
 	}
 

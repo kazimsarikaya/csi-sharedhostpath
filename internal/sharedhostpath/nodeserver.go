@@ -32,6 +32,7 @@ import (
 )
 
 type nodeServer struct {
+	csi.UnimplementedNodeServer
 	nodeID            string
 	maxVolumesPerNode int64
 	caps              []*csi.NodeServiceCapability
@@ -41,7 +42,7 @@ type nodeServer struct {
 func NewNodeServer(nodeId string, maxVolumesPerNode int64, vh *VolumeHelper) *nodeServer {
 	err := vh.UpdateNodeInfoLastSeen(nodeId, time.Now())
 	if err != nil {
-		klog.V(4).Error(err, "Cannot update node info %s", nodeId)
+		klog.Error(err, "Cannot update node info %s", nodeId)
 	}
 	lastSeenTicker := time.NewTicker(5 * time.Second)
 	go func() {
@@ -124,9 +125,9 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 
 	klog.V(4).Infof("NodePublishVolume try to mount volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath)
 
-	vol, err := ns.vh.GetVolume(volumeId)
+	vol, err := ns.vh.GetVolume(volumeId, false)
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume cannot find volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
+		klog.Error(err, fmt.Sprintf("NodePublishVolume cannot find volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
 
@@ -152,7 +153,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 		// Get loop device from the volume path.
 		loopDevice, err := volumePathHandler.AttachFileDevice(vol.VolPath)
 		if err != nil {
-			klog.V(4).Error(err, "")
+			klog.Error(err, "")
 			return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to get the loop device: %v", err))
 		}
 		klog.V(4).Infof("NodePublishVolume volume %s attached to the device %s", volumeId, loopDevice)
@@ -163,16 +164,16 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 			var f *os.File
 			f, err = os.OpenFile(targetPath, os.O_CREATE, 0777)
 			if err != nil {
-				klog.V(4).Error(err, "NodePublishVolume failed to create target path %s for volume %s", targetPath, volumeId)
+				klog.Error(err, "NodePublishVolume failed to create target path %s for volume %s", targetPath, volumeId)
 				return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to create target path: %s: %v", targetPath, err))
 			}
 			if err := f.Close(); err != nil {
-				klog.V(4).Error(err, "NodePublishVolume failed to create target path %s for volume %s", targetPath, volumeId)
+				klog.Error(err, "NodePublishVolume failed to create target path %s for volume %s", targetPath, volumeId)
 				return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to create target path: %s: %v", targetPath, err))
 			}
 		}
 		if err != nil {
-			klog.V(4).Error(err, "NodePublishVolume failed to check if the target block file %s exists for volume %s", targetPath, volumeId)
+			klog.Error(err, "NodePublishVolume failed to check if the target block file %s exists for volume %s", targetPath, volumeId)
 			return nil, status.Errorf(codes.Internal, "NodePublishVolume failed to check if the target block file exists: %v", err)
 		}
 
@@ -180,7 +181,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 		notMount, err := mount.IsNotMountPoint(mounter, targetPath)
 		if err != nil {
 			if !os.IsNotExist(err) {
-				klog.V(4).Error(err, "NodePublishVolume failed to check mount status of path %s for volume %s", targetPath, volumeId)
+				klog.Error(err, "NodePublishVolume failed to check mount status of path %s for volume %s", targetPath, volumeId)
 				return nil, status.Errorf(codes.Internal, "NodePublishVolume error checking path %s for mount: %s", targetPath, err)
 			}
 			notMount = true
@@ -188,7 +189,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 		if notMount {
 			options = append(options, "bind")
 			if err := mounter.Mount(loopDevice, targetPath, "", options); err != nil {
-				klog.V(4).Error(err, "NodePublishVolume failed to mount loop device %s to the target %s for volume %s", loopDevice, targetPath, volumeId)
+				klog.Error(err, "NodePublishVolume failed to mount loop device %s to the target %s for volume %s", loopDevice, targetPath, volumeId)
 				return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to mount block device: %s at %s: %v", loopDevice, targetPath, err))
 			}
 		}
@@ -224,7 +225,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 			if vtype == "folder" {
 				options = append(options, "bind")
 				if err := mounter.Mount(vol.VolPath, targetPath, "", options); err != nil {
-					klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume failed to mount volume %s to %s on node %s", vol.VolPath, targetPath, ns.nodeID))
+					klog.Error(err, fmt.Sprintf("NodePublishVolume failed to mount volume %s to %s on node %s", vol.VolPath, targetPath, ns.nodeID))
 					return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to mount device: %s at %s: %s", vol.VolPath, targetPath, err.Error()))
 				}
 			} else if vtype == "disk" {
@@ -238,13 +239,13 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 				volumePathHandler := volumehelpers.NewBlockVolumePathHandler()
 				loopDevice, err := volumePathHandler.AttachFileDevice(vol.VolPath)
 				if err != nil {
-					klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume cannot create loop device: %s for volume %s on node %s", loopDevice, volumeId, ns.nodeID))
+					klog.Error(err, fmt.Sprintf("NodePublishVolume cannot create loop device: %s for volume %s on node %s", loopDevice, volumeId, ns.nodeID))
 					return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume cannot create loop device: %s", err.Error()))
 				}
 				formatAndMount := mount.SafeFormatAndMount{Interface: mounter, Exec: utilexec.New()}
 				err = formatAndMount.FormatAndMount(loopDevice, targetPath, fsType, options)
 				if err != nil {
-					klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume failed to mount device: %s to %s on node %s", loopDevice, targetPath, ns.nodeID))
+					klog.Error(err, fmt.Sprintf("NodePublishVolume failed to mount device: %s to %s on node %s", loopDevice, targetPath, ns.nodeID))
 					return nil, status.Error(codes.Internal, fmt.Sprintf("NodePublishVolume failed to mount device: %s at %s: %s", loopDevice, targetPath, err.Error()))
 				}
 			} else {
@@ -254,7 +255,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 	}
 
 	if err := os.Chmod(targetPath, 0777); err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume cannot change mode for volume %s at target %s on node %s, cleanup", volumeId, targetPath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodePublishVolume cannot change mode for volume %s at target %s on node %s, cleanup", volumeId, targetPath, ns.nodeID))
 		mounter.Unmount(targetPath)
 		os.RemoveAll(targetPath)
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to chown on node %s volume %s path %s info: %v", ns.nodeID, volumeId, targetPath, err))
@@ -263,7 +264,7 @@ func (ns *nodeServer) NodePublishVolume(ctx context.Context, req *csi.NodePublis
 	klog.V(4).Infof("NodePublishVolume create npvi for volume %s on node %s", volumeId, ns.nodeID)
 	err = ns.vh.CreateNodePublishVolumeInfo(volumeId, ns.nodeID, targetPath, rawMount, readOnly)
 	if err != nil { // TODO: how to be impodent
-		klog.V(4).Error(err, fmt.Sprintf("NodePublishVolume cannot create npvi for volume %s on node %s, cleanup", volumeId, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodePublishVolume cannot create npvi for volume %s on node %s, cleanup", volumeId, ns.nodeID))
 		mounter.Unmount(targetPath)
 		os.RemoveAll(targetPath)
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to update node %s volume %s path %s info: %v", ns.nodeID, volumeId, targetPath, err))
@@ -284,21 +285,21 @@ func (ns *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpu
 
 	klog.V(4).Infof("NodeUnpublishVolume try to unpublish volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath)
 
-	vol, err := ns.vh.GetVolume(volumeId)
+	vol, err := ns.vh.GetVolume(volumeId, true)
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeUnpublishVolume cannot find volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
-		return nil, status.Error(codes.NotFound, err.Error())
+		klog.Error(err, fmt.Sprintf("NodeUnpublishVolume cannot find volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
+		// Volume not found in storage, but we should try to unpublish it anyway
 	}
 
 	if notMnt, err := mount.IsNotMountPoint(mount.New(""), targetPath); err != nil {
 		if !os.IsNotExist(err) {
-			klog.V(4).Error(err, fmt.Sprintf("NodeUnpublishVolume cannot check mount status volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
+			klog.Error(err, fmt.Sprintf("NodeUnpublishVolume cannot check mount status volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
 			return nil, status.Error(codes.Internal, err.Error())
 		}
 	} else if !notMnt {
 		err = mount.New("").Unmount(targetPath)
 		if err != nil {
-			klog.V(4).Error(err, fmt.Sprintf("NodeUnpublishVolume cannot  unmount volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
+			klog.Error(err, fmt.Sprintf("NodeUnpublishVolume cannot  unmount volume %s on node %s for path %s", volumeId, ns.nodeID, targetPath))
 			return nil, status.Error(codes.Internal, err.Error())
 		}
 
@@ -307,7 +308,7 @@ func (ns *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpu
 			volumeHelpers := volumehelpers.NewBlockVolumePathHandler()
 			err := volumeHelpers.DetachFileDevice(vol.VolPath)
 			if err != nil {
-				klog.V(4).Error(err, "NodeUnpublishVolume detach failed volume %s device %s", volumeId, vol.VolPath)
+				klog.Error(err, "NodeUnpublishVolume detach failed volume %s device %s", volumeId, vol.VolPath)
 				return nil, status.Error(codes.Internal, err.Error())
 			}
 			klog.V(4).Infof("NodeUnpublishVolume detach volume %s device %s succeeded", volumeId, vol.VolPath)
@@ -315,7 +316,7 @@ func (ns *nodeServer) NodeUnpublishVolume(ctx context.Context, req *csi.NodeUnpu
 	}
 
 	if err = os.RemoveAll(targetPath); err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeUnpublishVolume cannot  remove target path %s on node %s for volume %s", targetPath, ns.nodeID, volumeId))
+		klog.Error(err, fmt.Sprintf("NodeUnpublishVolume cannot  remove target path %s on node %s for volume %s", targetPath, ns.nodeID, volumeId))
 		return nil, status.Error(codes.Internal, err.Error())
 	}
 
@@ -340,7 +341,7 @@ func (ns *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandV
 		return nil, status.Error(codes.InvalidArgument, "NodeExpandVolume volume path not provided")
 	}
 
-	vol, err := ns.vh.GetVolume(volumeId)
+	vol, err := ns.vh.GetVolume(volumeId, false)
 	if err != nil {
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
@@ -362,14 +363,14 @@ func (ns *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandV
 	volumePathHandler := volumehelpers.VolumePathHandler{}
 	loopDevice, err := volumePathHandler.GetLoopDevice(vol.VolPath)
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeExpandVolume cannot find loop back device for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodeExpandVolume cannot find loop back device for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
 		return nil, status.Error(codes.Internal, fmt.Sprintf("failed to get the loop device: %v", err))
 	}
 
 	err = volumePathHandler.ReReadFileSize(vol.VolPath)
 
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeExpandVolume cannot reread file size for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodeExpandVolume cannot reread file size for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
 		return nil, status.Error(codes.Internal, fmt.Sprintf("cannot resize backend: %v", err.Error()))
 	}
 
@@ -377,12 +378,12 @@ func (ns *nodeServer) NodeExpandVolume(ctx context.Context, req *csi.NodeExpandV
 		mounter := mount.New("")
 		notMnt, err := mount.IsNotMountPoint(mounter, volumePath)
 		if err != nil {
-			klog.V(4).Error(err, fmt.Sprintf("NodeExpandVolume cannot check mount status for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
+			klog.Error(err, fmt.Sprintf("NodeExpandVolume cannot check mount status for volume %s on path %s on node %s", volumeId, volumePath, ns.nodeID))
 			return nil, status.Errorf(codes.Internal, "NodeExpandVolume failed to check if volume path %q is mounted: %s", volumePath, err)
 		}
 
 		if notMnt {
-			klog.V(4).Error(errors.New("not mounted"), fmt.Sprintf("NodeExpandVolume volume %s on path %s on node %s is not mounted", volumeId, volumePath, ns.nodeID))
+			klog.Error(errors.New("not mounted"), fmt.Sprintf("NodeExpandVolume volume %s on path %s on node %s is not mounted", volumeId, volumePath, ns.nodeID))
 			return nil, status.Errorf(codes.NotFound, "NodeExpandVolume volume path %q is not mounted", volumePath)
 		}
 
@@ -411,22 +412,22 @@ func (ns *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVo
 
 	klog.V(4).Infof("NodeGetVolumeStats try to get stats for volume %s on path %s at node %s", volumeId, volumePath, ns.nodeID)
 
-	_, err := ns.vh.GetVolume(volumeId)
+	_, err := ns.vh.GetVolume(volumeId, false)
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
 		return nil, status.Error(codes.NotFound, err.Error())
 	}
 
 	_, err = ns.vh.GetNodePublishVolumeInfo(volumeId, ns.nodeID, volumePath)
 
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
 		return nil, status.Errorf(codes.NotFound, "NodeGetVolumeStats volumePath %s is not same as volume's published mount", volumePath)
 	}
 
 	fi, err := os.Stat(volumePath)
 	if err != nil {
-		klog.V(4).Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
+		klog.Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
 		return nil, status.Errorf(codes.Internal, "NodeGetVolumeStats cannot stat volumepath: %s : %v", volumePath, err)
 	}
 
@@ -435,7 +436,7 @@ func (ns *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVo
 	if (fi.Mode() & os.ModeDir) == os.ModeDir {
 		stats, err := getStatistics(volumePath)
 		if err != nil {
-			klog.V(4).Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
+			klog.Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
 			return nil, status.Errorf(codes.Internal, "NodeGetVolumeStats failed to retrieve capacity statistics for volume path %q: %s", volumePath, err)
 		}
 		usage = []*csi.VolumeUsage{
@@ -458,7 +459,7 @@ func (ns *nodeServer) NodeGetVolumeStats(ctx context.Context, req *csi.NodeGetVo
 	} else {
 		totalBytes, err := getBlockDeviceSize(volumePath)
 		if err != nil {
-			klog.V(4).Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
+			klog.Error(err, fmt.Sprintf("NodeGetVolumeStats get stats for volume %s on path %s at node %s failed", volumeId, volumePath, ns.nodeID))
 			return nil, status.Errorf(codes.Internal, "NodeGetVolumeStats cannot get devicesize: %v", err)
 		}
 		usage = []*csi.VolumeUsage{

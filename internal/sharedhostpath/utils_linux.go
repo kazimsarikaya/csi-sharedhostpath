@@ -1,3 +1,4 @@
+//go:build linux
 // +build linux
 
 /*
@@ -33,7 +34,7 @@ func getStatistics(volumePath string) (volumeStatistics, error) {
 	var statfs unix.Statfs_t
 	err := unix.Statfs(volumePath, &statfs)
 	if err != nil {
-		klog.V(5).Error(err, "getStatistics cannot get volume statistics of path %s", volumePath)
+		klog.Error(err, "getStatistics cannot get volume statistics of path %s", volumePath)
 		return volumeStatistics{}, err
 	}
 
@@ -56,7 +57,7 @@ func getBlockDeviceSize(blockDevice string) (int64, error) {
 	output, err := executor.Command("blockdev", "--getsize64", blockDevice).CombinedOutput()
 	if err != nil {
 		errstr := fmt.Sprintf("cannot get block device size: %v", err)
-		klog.V(5).Error(err, "getBlockDeviceSize cannot get block device size of %s", blockDevice)
+		klog.Error(err, "getBlockDeviceSize cannot get block device size of %s", blockDevice)
 		return -1, errors.New(errstr)
 	}
 

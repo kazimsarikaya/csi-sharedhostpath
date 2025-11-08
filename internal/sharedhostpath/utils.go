@@ -23,7 +23,6 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	klog "k8s.io/klog/v2"
-	utilexec "k8s.io/utils/exec"
 	"os"
 	"path/filepath"
 	"time"
@@ -96,30 +95,39 @@ func NewVolumeHelper(dataRoot, dsn string) (*VolumeHelper, error) {
 	vols_path := filepath.Join(dataRoot, volume_base)
 	err := os.MkdirAll(vols_path, 0750)
 	if err != nil {
-		klog.V(5).Error(err, "NewVolumeHelper cannot create vols path: %s", vols_path)
+		klog.Errorf("NewVolumeHelper cannot create vols path: %s err: %v", vols_path, err)
 		return nil, err
 	}
 
 	syms_path := filepath.Join(dataRoot, symlink_base)
 	err = os.MkdirAll(syms_path, 0750)
 	if err != nil {
-		klog.V(5).Error(err, "NewVolumeHelper cannot cannot create vols path: %s", syms_path)
+		klog.Errorf("NewVolumeHelper cannot cannot create vols path: %s err: %v", syms_path, err)
 		return nil, err
 	}
 
-	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(postgres.New(postgres.Config{
+		DSN:                  dsn,
+		PreferSimpleProtocol: true, // uses pgx driver internally
+	}), &gorm.Config{})
 	if err != nil {
-		klog.V(5).Error(err, "NewVolumeHelper cannot can not create db file %s", dsn)
+		klog.Errorf("NewVolumeHelper cannot can not create db file %s err: %v", dsn, err)
 		return nil, err
 	}
 	sqlDB, err := db.DB()
+
+	if err != nil {
+		klog.Errorf("NewVolumeHelper cannot get db instance for dsn %s err: %v", dsn, err)
+		return nil, err
+	}
+
 	sqlDB.SetMaxOpenConns(5)
 	klog.V(5).Infof("NewVolumeHelper db connection established")
 
 	err = db.AutoMigrate(&Volume{}, &NodeInfo{}, &ControllerPublishVolumeInfo{}, &NodePublishVolumeInfo{})
 
 	if err != nil {
-		klog.V(5).Error(err, "NewVolumeHelper cannot create db schema on dsn %s", dsn)
+		klog.Errorf("NewVolumeHelper cannot create db schema on dsn %s err: %v", dsn, err)
 		return nil, err
 	}
 	klog.V(5).Info("NewVolumeHelper database schema created")
@@ -143,7 +151,7 @@ func (vh *VolumeHelper) CreateVolume(volid, volname, pvname, pvcname, nsname str
 
 	err = os.MkdirAll(prefix, 0750)
 	if err != nil {
-		klog.V(5).Error(err, "CreateVolume cannot create vols prefix: %s", prefix)
+		klog.Errorf("CreateVolume cannot create vols prefix: %s err: %v", prefix, err)
 		return nil, err
 	}
 
@@ -151,13 +159,13 @@ func (vh *VolumeHelper) CreateVolume(volid, volname, pvname, pvcname, nsname str
 
 	tx := vh.db.Begin()
 	if tx == nil || vh.db.Error != nil {
-		klog.V(5).Error(err, "CreateVolume cannot start transaction")
+		klog.Errorf("CreateVolume cannot start transaction err: %v", err)
 		return nil, vh.db.Error
 	}
 	defer func() {
 		if err := recover(); err != nil {
 			tx.Rollback()
-			klog.V(5).Error(errors.New(fmt.Sprintf("%v", err)), "CreateVolume an error accured while trans, rollback performed")
+			klog.Errorf("CreateVolume an error accured while trans, rollback performed. err: %v", err)
 		}
 	}()
 
@@ -170,14 +178,16 @@ func (vh *VolumeHelper) CreateVolume(volid, volname, pvname, pvcname, nsname str
 
 	if result.Error != nil {
 		tx.Rollback()
-		klog.V(5).Error(err, "CreateVolume cannot insert volume data into db")
+		klog.Errorf("CreateVolume cannot insert volume data into db. err: %v", result.Error)
+		os.RemoveAll(volume_path)
 		return nil, result.Error
 	}
 
 	_, err = vol.PopulateVolumeIfRequired()
 	if err != nil {
 		tx.Rollback()
-		klog.V(5).Error(err, "CreateVolume cannot populate volume")
+		klog.Errorf("CreateVolume cannot populate volume dir: %s err: %v", volume_path, err)
+		os.RemoveAll(volume_path)
 		return nil, err
 	}
 
@@ -193,7 +203,7 @@ func (vh *VolumeHelper) CreateVolume(volid, volname, pvname, pvcname, nsname str
 	err = tx.Commit().Error
 	if err != nil {
 		tx.Rollback()
-		klog.V(5).Error(err, "CreateVolume cannot create volume dir: %s %v", volume_path)
+		klog.Errorf("CreateVolume cannot create volume dir: %s %v", volume_path, err)
 		os.RemoveAll(volume_path)
 		os.RemoveAll(symlink_file)
 		return nil, err
@@ -203,10 +213,14 @@ func (vh *VolumeHelper) CreateVolume(volid, volname, pvname, pvcname, nsname str
 	return &vol, nil
 }
 
-func (vh *VolumeHelper) GetVolume(volid string) (*Volume, error) {
+func (vh *VolumeHelper) GetVolume(volid string, allowNotFound bool) (*Volume, error) {
 	var vol Volume
 	result := vh.db.Where("vol_id = ?", volid).First(&vol)
 	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		if allowNotFound {
+			return nil, nil
+		}
+
 		return nil, result.Error
 	}
 	return &vol, result.Error
@@ -217,7 +231,7 @@ func (vh *VolumeHelper) UpdateVolumeCapacity(vol *Volume, capacity int64) error 
 	tx := vh.db.Begin()
 	err := vh.db.Error
 	if tx == nil || err != nil {
-		klog.V(5).Error(err, "UpdateVolumeCapacity cannot start transaction")
+		klog.Errorf("UpdateVolumeCapacity cannot start transaction err: %v", err)
 		return vh.db.Error
 	}
 
@@ -237,7 +251,7 @@ func (vh *VolumeHelper) UpdateVolumeCapacity(vol *Volume, capacity int64) error 
 			tx.Rollback()
 			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: expanding volume error: cannot stat file: %s : %v", volume_path, err)
 			err = errors.New(errstr)
-			klog.V(5).Error(err, "UpdateVolumeCapacity error occured")
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
 			return err
 		}
 
@@ -245,29 +259,57 @@ func (vh *VolumeHelper) UpdateVolumeCapacity(vol *Volume, capacity int64) error 
 			tx.Rollback()
 			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: expanding volume error: file size dismatch: db-> %v os-> %v", oldCapacity, fi.Size())
 			err = errors.New(errstr)
-			klog.V(5).Error(err, "UpdateVolumeCapacity error occured")
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
 			return err
 		}
 
-		executor := utilexec.New()
-		cap_str := fmt.Sprintf("seek=%d", vol.Capacity)
-		vp_str := fmt.Sprintf("of=%s", vol.VolPath)
-		var output []byte
-		output, err = executor.Command("dd", "if=/dev/null", "bs=1", "count=0", cap_str, vp_str).CombinedOutput()
+		if fi.Size() == vol.Capacity {
+			tx.Commit()
+			klog.V(5).Infof("UpdateVolumeCapacity volume %s capacity not changed for %s/%s", vol.VolID, vol.NSName, vol.PVCName)
+			return nil
+		}
+
+		if fi.Size() > vol.Capacity {
+			tx.Rollback()
+			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: shrinking volume error: file size dismatch: db-> %v os-> %v", vol.Capacity, fi.Size())
+			err = errors.New(errstr)
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
+			return err
+		}
+
+		f, err := os.OpenFile(volume_path, os.O_RDWR, 0666)
+
 		if err != nil {
 			tx.Rollback()
-			errstr := fmt.Sprintf("UpdateVolumeCapacity cannot expand volume file: %s %v %s", vol.VolPath, err.Error(), string(output))
+			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: expanding volume error: cannot open file: %s : %v", volume_path, err)
 			err = errors.New(errstr)
-			klog.V(5).Error(err, "UpdateVolumeCapacity error occured")
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
 			return err
 		}
 
+		defer f.Close()
+
+		if _, err = f.Seek(vol.Capacity-1, 0); err != nil {
+			tx.Rollback()
+			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: expanding volume error: cannot seek file: %s : %v", volume_path, err)
+			err = errors.New(errstr)
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
+			return err
+		}
+
+		if _, err = f.Write([]byte{0}); err != nil {
+			tx.Rollback()
+			errstr := fmt.Sprintf("UpdateVolumeCapacity rollback: expanding volume error: cannot write file: %s : %v", volume_path, err)
+			err = errors.New(errstr)
+			klog.Errorf("UpdateVolumeCapacity error occured: %v", err)
+			return err
+		}
 	}
 
 	if err != nil {
-		klog.V(5).Error(err, "UpdateVolumeCapacity there is an error while expanding volume, tran will be rollbacked")
 		tx.Rollback()
-		klog.V(5).Error(err, "UpdateVolumeCapacity volume %s cannot be expanded for %s/%s", vol.VolID, vol.NSName, vol.PVCName)
+		klog.Errorf("UpdateVolumeCapacity volume %s cannot be expanded for %s/%s. err: %v",
+			vol.VolID, vol.NSName, vol.PVCName, err)
 	} else {
 		err = tx.Commit().Error
 	}
@@ -290,7 +332,7 @@ func (vh *VolumeHelper) GetVolumeWithDetail(volid string) (map[string]interface{
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		} else {
-			klog.V(5).Error(err, "GetVolumeWithDetail cannot get volume list from db")
+			klog.Errorf("GetVolumeWithDetail cannot get volume list from db for %s: %v", volid, err)
 			return nil, err
 		}
 	}
@@ -302,7 +344,7 @@ func (vh *VolumeHelper) GetVolumeWithDetail(volid string) (map[string]interface{
 	result = vh.db.Where("vol_id = ?", vol.VolID).Find(&cpvis)
 	err = result.Error
 	if err != nil {
-		klog.V(5).Error(err, "GetVolumeWithDetail cannot get volume published node list from db")
+		klog.Errorf("GetVolumeWithDetail cannot get volume published node list from db for %s: %v", volid, err)
 		return nil, err
 	} else {
 		for _, cpvi := range cpvis {
@@ -346,7 +388,7 @@ func (vh *VolumeHelper) GetVolumeCount() (int, error) {
 	vh.db.Select("vol_id").Find(&vols)
 	err := vh.db.Error
 	if err != nil {
-		klog.V(5).Error(err, "GetVolumeCount cannot get volume count from db")
+		klog.Errorf("GetVolumeCount cannot get volume count from db: %v", err)
 		return 0, err
 	}
 	vc := len(vols)
@@ -361,7 +403,7 @@ func (vh *VolumeHelper) GetVolumesWithDetail(offset, limit int) ([]map[string]in
 	vh.db.Offset(offset).Limit(limit).Find(&vols)
 	err = vh.db.Error
 	if err != nil {
-		klog.V(5).Error(err, "GetVolumesWithDetail cannot get volume list from db")
+		klog.Errorf("GetVolumesWithDetail cannot get volume list from db: %v", err)
 		return nil, err
 	}
 	var vol_list []map[string]interface{}
@@ -374,7 +416,7 @@ func (vh *VolumeHelper) GetVolumesWithDetail(offset, limit int) ([]map[string]in
 		vh.db.Where("vol_id = ?", vol.VolID).Find(&cpvis)
 		err = vh.db.Error
 		if err != nil {
-			klog.V(5).Error(err, "cannot get volume published node list from db")
+			klog.Errorf("cannot get volume published node list from db for %s: %v", vol.VolID, err)
 			return nil, err
 		} else {
 			for _, cpvi := range cpvis {
@@ -416,11 +458,23 @@ func (vh *VolumeHelper) GetVolumesWithDetail(offset, limit int) ([]map[string]in
 	return vol_list, nil
 }
 
-func (vh *VolumeHelper) DeleteVolume(volid string) error {
+func (vh *VolumeHelper) DeleteVolume(volid string, allowNotFound bool) error {
 	klog.V(5).Infof("DeleteVolume try to delete volume %s", volid)
-	vol, err := vh.GetVolume(volid)
+	vol, err := vh.GetVolume(volid, allowNotFound)
 	if err != nil {
-		klog.V(5).Error(err, "DeleteVolume cannot get volume %s", volid)
+		klog.Errorf("DeleteVolume cannot get volume %s err: %v", volid, err)
+		return err
+	}
+
+	if vol == nil && allowNotFound {
+		klog.V(5).Infof("DeleteVolume volume %s not found, but allowNotFound is true, so returning nil", volid)
+		return nil
+	}
+
+	if vol == nil && !allowNotFound {
+		err = errors.New("volume not found")
+		klog.Errorf("DeleteVolume volume %s not found, and allowNotFound is false, so returning error. err: %v",
+			volid, err)
 		return err
 	}
 
@@ -428,13 +482,13 @@ func (vh *VolumeHelper) DeleteVolume(volid string) error {
 
 	tx := vh.db.Begin()
 	if tx == nil || vh.db.Error != nil {
-		klog.V(5).Error(err, "DeleteVolume cannot start transaction")
+		klog.Errorf("DeleteVolume cannot start transaction err: %v", err)
 		return vh.db.Error
 	}
 	defer func() {
 		if err := recover(); err != nil {
 			tx.Rollback()
-			klog.V(5).Error(errors.New(fmt.Sprintf("%v", err)), "DeleteVolume an error accured while trans, rollback performed")
+			klog.Errorf("DeleteVolume an error accured while trans, rollback performed. err: %v", err)
 		}
 	}()
 
@@ -448,7 +502,8 @@ func (vh *VolumeHelper) DeleteVolume(volid string) error {
 
 	if err != nil {
 		tx.Rollback()
-		klog.V(5).Error(err, "DeleteVolume  volume %s cannot be deleted for %s/%s", vol.VolID, vol.NSName, vol.PVCName)
+		klog.Errorf("DeleteVolume  volume %s cannot be deleted for %s/%s. err: %v",
+			vol.VolID, vol.NSName, vol.PVCName, err)
 	} else {
 		err = tx.Commit().Error
 	}
@@ -474,19 +529,19 @@ func (vh *VolumeHelper) ReBuildSymLinks() error {
 
 	err := os.RemoveAll(vh.syms_path)
 	if err != nil {
-		klog.V(5).Error(err, "ReBuildSymLinkscannot remove syms folder")
+		klog.Errorf("ReBuildSymLinkscannot remove syms folder: %v", err)
 		return err
 	}
 	err = os.MkdirAll(vh.syms_path, 0750)
 	if err != nil {
-		klog.V(5).Error(err, "ReBuildSymLinkscannot recreate syms folder")
+		klog.Errorf("ReBuildSymLinkscannot recreate syms folder: %v", err)
 		return err
 	}
 
 	result := vh.db.Find(&vols)
 
 	if result.Error != nil {
-		klog.V(5).Error(err, "ReBuildSymLinkscannot get volumes from db")
+		klog.Errorf("ReBuildSymLinkscannot get volumes from db: %v", result.Error)
 		return err
 	}
 
@@ -514,7 +569,7 @@ func (vh *VolumeHelper) CleanUpDanglingVolumes() error {
 	vh.db.Unscoped().Where("deleted_at is not null").Find(&vols)
 	err := vh.db.Error
 	if err != nil {
-		klog.V(5).Error(err, "CleanUpDanglingVolumes cannot get deleted volumes from db")
+		klog.Errorf("CleanUpDanglingVolumes cannot get deleted volumes from db: %v", err)
 		return err
 	}
 
@@ -524,7 +579,7 @@ func (vh *VolumeHelper) CleanUpDanglingVolumes() error {
 		if _, err := os.Stat(volume_path); err == nil {
 			err = os.RemoveAll(volume_path)
 			if err != nil {
-				klog.V(5).Error(err, "CleanUpDanglingVolumes cannot deleted volumes from disk")
+				klog.Errorf("CleanUpDanglingVolumes cannot deleted volumes from disk: %s %v", volume_path, err)
 			}
 		}
 	}
@@ -533,7 +588,7 @@ func (vh *VolumeHelper) CleanUpDanglingVolumes() error {
 	pattern := fmt.Sprintf("%s/*/*/*/*", vh.vols_path)
 	fs, err := filepath.Glob(pattern)
 	if err != nil {
-		klog.V(5).Error(err, "CleanUpDanglingVolumes cannot read volumes (volid) from disk")
+		klog.Errorf("CleanUpDanglingVolumes cannot read volumes (volid) from disk: %v", err)
 		return err
 	}
 	for _, f := range fs {
@@ -542,7 +597,7 @@ func (vh *VolumeHelper) CleanUpDanglingVolumes() error {
 		if result.RowsAffected == 0 {
 			err = os.RemoveAll(f)
 			if err != nil {
-				klog.V(5).Error(err, "CleanUpDanglingVolumes cannot deleted volumes from disk")
+				klog.Errorf("CleanUpDanglingVolumes cannot deleted volumes from disk: %s %v", f, err)
 			}
 		}
 	}
@@ -555,9 +610,13 @@ func (vh *VolumeHelper) CleanUpDanglingVolumes() error {
 }
 
 func (vh *VolumeHelper) Close() error {
+	if vh.db == nil {
+		return nil
+	}
+
 	sqlDB, err := vh.db.DB()
 	if err != nil {
-		klog.V(5).Error(err, "Close error occured")
+		klog.Errorf("Close error occured: %v", err)
 		return err
 	}
 	sqlDB.Close()
@@ -628,33 +687,38 @@ func (vol *Volume) PopulateVolumeIfRequired() (bool, error) {
 	_, err = os.Lstat(vol.VolPath)
 	if os.IsNotExist(err) {
 		if vol.IsBlock {
-			executor := utilexec.New()
-			cap_str := fmt.Sprintf("seek=%d", vol.Capacity)
-			vp_str := fmt.Sprintf("of=%s", vol.VolPath)
-			var output []byte
-			output, err = executor.Command("dd", "if=/dev/null", "bs=1", "count=0", cap_str, vp_str).CombinedOutput()
+			f, err := os.OpenFile(vol.VolPath, os.O_CREATE|os.O_RDWR, 0666)
 			if err != nil {
-				klog.V(5).Error(err, "PopulateVolumeIfRequired error occured %v", string(output))
+				klog.Errorf("PopulateVolumeIfRequired error occured: %v", err)
+				return false, err
+			}
+			defer f.Close()
+			if _, err = f.Seek(vol.Capacity-1, 0); err != nil {
+				klog.Errorf("PopulateVolumeIfRequired error occured: %v", err)
+				return false, err
+			}
+			if _, err = f.Write([]byte{0}); err != nil {
+				klog.Errorf("PopulateVolumeIfRequired error occured: %v", err)
 				return false, err
 			}
 		} else {
 			err := os.MkdirAll(vol.VolPath, 0750)
 			if err != nil {
-				klog.V(5).Error(err, "PopulateVolumeIfRequired error occured")
+				klog.Errorf("PopulateVolumeIfRequired error occured: %v", err)
 				return false, err
 			}
 		}
 		klog.V(5).Infof("PopulateVolumeIfRequired volume needs populating: %s with path: %s", vol.VolID, vol.VolPath)
 		return true, nil
-	} else {
-		if err == nil {
-			klog.V(5).Infof("PopulateVolumeIfRequired volume don not need populating: %s with path: %s", vol.VolID, vol.VolPath)
-			return false, nil
-		}
-		klog.V(5).Error(err, "PopulateVolumeIfRequired error occured")
-		return false, err
 	}
-	return false, nil
+
+	if err == nil {
+		klog.V(5).Infof("PopulateVolumeIfRequired volume don not need populating: %s with path: %s", vol.VolID, vol.VolPath)
+		return false, nil
+	}
+
+	klog.Errorf("PopulateVolumeIfRequired error occured: %v", err)
+	return false, err
 }
 
 func fixCapacity(capacity int64) int64 {

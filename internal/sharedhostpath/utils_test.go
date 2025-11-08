@@ -17,6 +17,7 @@ limitations under the License.
 package sharedhostpath
 
 import (
+	"crypto/rand"
 	"fmt"
 	. "github.com/onsi/ginkgo"
 	. "github.com/onsi/gomega"
@@ -39,6 +40,9 @@ var _ = Describe("Utils Methods Tests", func() {
 		})
 
 		AfterEach(func() {
+			if vh == nil {
+				return
+			}
 			err := vh.Close()
 			Expect(err).To(BeNil(), "cannot close volume helper")
 		})
@@ -65,18 +69,18 @@ var _ = Describe("Utils Methods Tests", func() {
 			})
 
 			It("Test Getting volume", func() {
-				vol, err := vh.GetVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186")
+				vol, err := vh.GetVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186", false)
 				Expect(vol, err).ToNot(BeNil(), "cannot get volume")
 				Expect(vol.VolID).To(Equal("549f7cb1-7da1-4b46-97c0-03cbd5a2186"), "volume id should be equals to queried")
 			})
 
 			It("Test Deleting Volume", func() {
 				By("volume should be deleted")
-				err := vh.DeleteVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186")
+				err := vh.DeleteVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186", false)
 				Expect(err).To(BeNil(), "cannot get volume")
 
 				By("volume should not be returned")
-				vol, err := vh.GetVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186")
+				vol, err := vh.GetVolume("549f7cb1-7da1-4b46-97c0-03cbd5a2186", false)
 				Expect(vol).To(BeNil(), "cannot delete volume")
 				Expect(err).Should(MatchError(gorm.ErrRecordNotFound))
 
@@ -114,7 +118,7 @@ var _ = Describe("Utils Methods Tests", func() {
 				Expect(*dataRoot + "/vols/54/9f/7c/549f7cb1-7da1-4b46-97c0-03cbd5a2186").ShouldNot(BeADirectory())
 
 				By("cleanup")
-				vh.DeleteVolume("d86b0dbb-198f-4642-a4f1-de348da19c99")
+				vh.DeleteVolume("d86b0dbb-198f-4642-a4f1-de348da19c99", false)
 			})
 		})
 
@@ -216,7 +220,7 @@ var _ = Describe("Utils Methods Tests", func() {
 		})
 
 		Describe("Expand Volume", func() {
-			It("test folder volume creation should succeed", func() {
+			It("Expand folder type volume should succeed", func() {
 				volname := "43eb5928-b7fe-48ef-895f-d259a92a9072"
 				var vol *Volume
 				var err error
@@ -230,12 +234,12 @@ var _ = Describe("Utils Methods Tests", func() {
 				Expect(err).To(BeNil(), "cannot delete cpvi")
 
 				By("new volume size should be 2gib")
-				vol, err = vh.GetVolume(volname)
+				vol, err = vh.GetVolume(volname, false)
 				Expect(vol, err).ToNot(BeNil(), "cannot get volume")
 				Expect(vol.Capacity).To(Equal(int64(2<<30)), "vol size did not expended")
 
 				By("clean up volume")
-				vh.DeleteVolume(volname)
+				vh.DeleteVolume(volname, false)
 			})
 
 			It("Expand disk type volume succeed", func() {
@@ -247,12 +251,27 @@ var _ = Describe("Utils Methods Tests", func() {
 				vol, err = vh.CreateVolume(volname, "test-name-4", "test-pv-4", "test-pvc-4", "test-ns-4", 1<<30, true)
 				Expect(vol, err).ToNot(BeNil(), "cannot create folder volume")
 
+				// write 1MiB random data to end of file without expanding file
+				file := vol.VolPath
+
+				f, err := os.OpenFile(file, os.O_WRONLY, 0644)
+				Expect(err).To(BeNil(), "cannot open volume file to write random data")
+				defer f.Close()
+
+				_, err = f.Seek((1<<30)-1<<20, 0)
+				Expect(err).To(BeNil(), "cannot seek volume file to write random data")
+
+				data := make([]byte, 1<<20)
+				rand.Read(data)
+				_, err = f.Write(data)
+				Expect(err).To(BeNil(), "cannot write random data to volume file")
+
 				By("expand volume")
 				err = vh.UpdateVolumeCapacity(vol, 2<<30)
 				Expect(err).To(BeNil(), "cannot delete cpvi")
 
 				By("new volume size should be 2gib")
-				vol, err = vh.GetVolume(volname)
+				vol, err = vh.GetVolume(volname, false)
 				Expect(vol, err).ToNot(BeNil(), "cannot get volume")
 				Expect(vol.Capacity).To(Equal(int64(2<<30)), "vol size did not expended")
 
@@ -260,8 +279,52 @@ var _ = Describe("Utils Methods Tests", func() {
 				fi, _ := os.Stat(vol.VolPath)
 				Expect(fi.Size()).To(Equal(int64(2<<30)), "file size did not expended")
 
+				By("validate random data is intact after resize")
+
+				f, err = os.OpenFile(file, os.O_RDONLY, 0644)
+				Expect(err).To(BeNil(), "cannot open volume file to read random data")
+				defer f.Close()
+
+				_, err = f.Seek((1<<30)-1<<20, 0)
+				Expect(err).To(BeNil(), "cannot seek volume file to read random data")
+
+				readData := make([]byte, 1<<20)
+				_, err = f.Read(readData)
+				Expect(err).To(BeNil(), "cannot read random data from volume file")
+
+				Expect(readData).To(Equal(data), "random data is not intact after resize")
+
+				By("expand volume again to 2gib should be no op")
+				err = vh.UpdateVolumeCapacity(vol, 2<<30)
+				Expect(err).To(BeNil(), "cannot delete cpvi")
+
+				By("new volume size should be 2gib")
+				vol, err = vh.GetVolume(volname, false)
+				Expect(vol, err).ToNot(BeNil(), "cannot get volume")
+				Expect(vol.Capacity).To(Equal(int64(2<<30)), "vol size did not expended")
+
+				By("file size should be 2gib")
+				fi, _ = os.Stat(vol.VolPath)
+				Expect(fi.Size()).To(Equal(int64(2<<30)), "file size did not expended")
+
+				// read data again to be sure
+				By("validate random data is intact after resize")
+
+				f, err = os.OpenFile(file, os.O_RDONLY, 0644)
+				Expect(err).To(BeNil(), "cannot open volume file to read random data")
+				defer f.Close()
+
+				_, err = f.Seek((1<<30)-1<<20, 0)
+				Expect(err).To(BeNil(), "cannot seek volume file to read random data")
+
+				readData = make([]byte, 1<<20)
+				_, err = f.Read(readData)
+				Expect(err).To(BeNil(), "cannot read random data from volume file")
+
+				Expect(readData).To(Equal(data), "random data is not intact after resize")
+
 				By("clean up volume")
-				vh.DeleteVolume(volname)
+				vh.DeleteVolume(volname, false)
 			})
 		})
 
@@ -294,7 +357,7 @@ var _ = Describe("Utils Methods Tests", func() {
 				Expect(vd["condition_abnormal"]).To(BeTrue(), "condition should not be ok")
 
 				By("cleanup volume")
-				vh.DeleteVolume(volname)
+				vh.DeleteVolume(volname, false)
 			})
 
 			It("get volume details for disk type should work", func() {
@@ -330,7 +393,7 @@ var _ = Describe("Utils Methods Tests", func() {
 				Expect(vd["condition_abnormal"]).To(BeTrue(), "condition should not be ok")
 
 				By("cleanup volume")
-				vh.DeleteVolume(volname)
+				vh.DeleteVolume(volname, false)
 			})
 		})
 	})
